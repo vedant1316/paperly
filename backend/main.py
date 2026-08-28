@@ -1,11 +1,13 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends, HTTPException, status
+from datetime import datetime, timezone
+from typing import Optional, List
+from fastapi import FastAPI, Depends, HTTPException, status, Query
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from database import engine, Base, get_db
 import models
+import schemas
 
-# Predefined seeded users
 INITIAL_USERS = [
     {"id": "alex", "name": "Alex"},
     {"id": "sam", "name": "Sam"},
@@ -19,7 +21,6 @@ def init_db():
         for user_data in INITIAL_USERS:
             existing_user = db.query(models.User).filter(models.User.id == user_data["id"]).first()
             if not existing_user:
-                # Also check by name in case id format differed
                 existing_by_name = db.query(models.User).filter(models.User.name == user_data["name"]).first()
                 if not existing_by_name:
                     new_user = models.User(id=user_data["id"], name=user_data["name"])
@@ -36,12 +37,6 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Paperly API", lifespan=lifespan)
 
 # Configure CORS
-origins = [
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "*",
-]
-
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -50,11 +45,102 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+def serialize_doc(doc: models.Document, access_type: str = "owned") -> dict:
+    return {
+        "id": doc.id,
+        "title": doc.title,
+        "content": doc.content,
+        "owner_id": doc.owner_id,
+        "owner_name": doc.owner.name if doc.owner else "Unknown",
+        "created_at": doc.created_at.isoformat() if doc.created_at else None,
+        "updated_at": doc.updated_at.isoformat() if doc.updated_at else None,
+        "access_type": access_type,
+    }
+
+def can_access(doc: models.Document, user_id: str, is_edit: bool = False) -> bool:
+    if is_edit:
+        return doc.owner_id == user_id
+    if doc.owner_id == user_id:
+        return True
+    return any(share.user_id == user_id for share in doc.shares)
+
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "message": "Paperly FastAPI backend is running"}
 
-@app.get("/api/users")
+@app.get("/api/users", response_model=List[schemas.UserOut])
 def get_users(db: Session = Depends(get_db)):
     users = db.query(models.User).all()
     return [{"id": u.id, "name": u.name} for u in users]
+
+@app.get("/api/documents", response_model=schemas.DocumentListResponse)
+def get_documents(user_id: Optional[str] = Query(None), db: Session = Depends(get_db)):
+    if not user_id:
+        return {"owned": [], "shared": []}
+
+    owned_docs = (
+        db.query(models.Document)
+        .filter(models.Document.owner_id == user_id)
+        .order_by(models.Document.updated_at.desc())
+        .all()
+    )
+
+    shared_shares = (
+        db.query(models.DocumentShare)
+        .filter(models.DocumentShare.user_id == user_id)
+        .all()
+    )
+    shared_docs = [s.document for s in shared_shares if s.document]
+    # Sort shared docs by updated_at descending
+    shared_docs.sort(key=lambda d: d.updated_at or datetime.min, reverse=True)
+
+    return {
+        "owned": [serialize_doc(d, "owned") for d in owned_docs],
+        "shared": [serialize_doc(d, "shared") for d in shared_docs],
+    }
+
+@app.post("/api/documents", response_model=schemas.DocumentOut, status_code=status.HTTP_201_CREATED)
+def create_document(doc_in: schemas.DocumentCreate, db: Session = Depends(get_db)):
+    user = db.query(models.User).filter(models.User.id == doc_in.user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    title = doc_in.title.strip() if doc_in.title and doc_in.title.strip() else "Untitled Document"
+    new_doc = models.Document(title=title, owner_id=doc_in.user_id, content="")
+    db.add(new_doc)
+    db.commit()
+    db.refresh(new_doc)
+    return serialize_doc(new_doc, "owned")
+
+@app.get("/api/documents/{id}", response_model=schemas.DocumentOut)
+def get_document(id: str, user_id: Optional[str] = Query(None), db: Session = Depends(get_db)):
+    doc = db.query(models.Document).filter(models.Document.id == id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    if user_id and not can_access(doc, user_id, is_edit=False):
+        raise HTTPException(status_code=403, detail="Forbidden: You do not have access to this document")
+
+    access_type = "owned" if (user_id and doc.owner_id == user_id) else "shared"
+    return serialize_doc(doc, access_type)
+
+@app.patch("/api/documents/{id}", response_model=schemas.DocumentOut)
+def update_document(id: str, doc_in: schemas.DocumentUpdate, db: Session = Depends(get_db)):
+    doc = db.query(models.Document).filter(models.Document.id == id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    if doc.owner_id != doc_in.user_id:
+        raise HTTPException(status_code=403, detail="Forbidden: Only the document owner can modify this document")
+
+    if doc_in.title is not None:
+        clean_title = doc_in.title.strip()
+        doc.title = clean_title if clean_title else "Untitled Document"
+
+    if doc_in.content is not None:
+        doc.content = doc_in.content
+
+    doc.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(doc)
+    return serialize_doc(doc, "owned")
