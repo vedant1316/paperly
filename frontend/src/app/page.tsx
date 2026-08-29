@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -10,10 +10,12 @@ import {
   fetchDocuments,
   createDocument,
   renameDocument,
+  importDocument,
 } from "@/lib/api";
 
 export default function DashboardPage() {
   const router = useRouter();
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // User state
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -25,6 +27,9 @@ export default function DashboardPage() {
   const [sharedDocs, setSharedDocs] = useState<DocumentItem[]>([]);
   const [loadingDocs, setLoadingDocs] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Import state
+  const [importing, setImporting] = useState<boolean>(false);
 
   // Create Modal state
   const [isCreateOpen, setIsCreateOpen] = useState<boolean>(false);
@@ -151,6 +156,37 @@ export default function DashboardPage() {
     }
   };
 
+  // Import Handlers
+  const handleImportClick = () => {
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+      fileInputRef.current.click();
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !currentUser) return;
+
+    const filename = file.name.toLowerCase();
+    if (!filename.endsWith(".txt") && !filename.endsWith(".md")) {
+      setError("Unsupported file format. Only .txt and .md files are supported.");
+      return;
+    }
+
+    setImporting(true);
+    setError(null);
+    try {
+      const newDoc = await importDocument(currentUser.id, file);
+      setOwnedDocs((prev) => [newDoc, ...prev]);
+      router.push(`/documents/${newDoc.id}`);
+    } catch (err: any) {
+      setError(err.message || "Failed to import document");
+    } finally {
+      setImporting(false);
+    }
+  };
+
   // Format date helper
   const formatDate = (dateStr: string | null) => {
     if (!dateStr) return "Just now";
@@ -228,20 +264,39 @@ export default function DashboardPage() {
 
       {/* Main Container */}
       <main className="dashboard-container">
-        {error && <div className="alert-error">{error}</div>}
+        {error && <div className="alert-error" id="dashboard-error">{error}</div>}
 
         <div className="dashboard-toolbar">
           <h1 className="dashboard-heading">Dashboard</h1>
-          <button
-            className="btn btn-primary"
-            onClick={() => {
-              setNewTitle("");
-              setIsCreateOpen(true);
-            }}
-            id="create-doc-btn"
-          >
-            + Create Document
-          </button>
+          <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleFileChange}
+              accept=".txt,.md"
+              style={{ display: "none" }}
+              id="import-file-input"
+            />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={handleImportClick}
+              disabled={importing}
+              id="import-doc-btn"
+            >
+              {importing ? "Importing..." : "📥 Import Document"}
+            </button>
+            <button
+              className="btn btn-primary"
+              onClick={() => {
+                setNewTitle("");
+                setIsCreateOpen(true);
+              }}
+              id="create-doc-btn"
+            >
+              + Create Document
+            </button>
+          </div>
         </div>
 
         {/* Section: Owned by you */}

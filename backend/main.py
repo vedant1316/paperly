@@ -1,7 +1,11 @@
+import os
+import html
+import re
+import markdown
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional, List
-from fastapi import FastAPI, Depends, HTTPException, status, Query
+from fastapi import FastAPI, Depends, HTTPException, status, Query, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from database import engine, Base, get_db
@@ -64,6 +68,22 @@ def can_access(doc: models.Document, user_id: str, is_edit: bool = False) -> boo
         return True
     return any(share.user_id == user_id for share in doc.shares)
 
+def convert_txt_to_html(text: str) -> str:
+    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+    if not paragraphs:
+        return ""
+    html_paragraphs = []
+    for p in paragraphs:
+        escaped = html.escape(p).replace("\n", "<br/>")
+        html_paragraphs.append(f"<p>{escaped}</p>")
+    return "".join(html_paragraphs)
+
+def convert_md_to_html(text: str) -> str:
+    if not text.strip():
+        return ""
+    normalized = re.sub(r'([^\n])\n([*+\-]\s|\d+\.\s)', r'\1\n\n\2', text)
+    return markdown.markdown(normalized, extensions=["extra", "sane_lists"])
+
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "message": "Paperly FastAPI backend is running"}
@@ -107,6 +127,57 @@ def create_document(doc_in: schemas.DocumentCreate, db: Session = Depends(get_db
 
     title = doc_in.title.strip() if doc_in.title and doc_in.title.strip() else "Untitled Document"
     new_doc = models.Document(title=title, owner_id=doc_in.user_id, content="")
+    db.add(new_doc)
+    db.commit()
+    db.refresh(new_doc)
+    return serialize_doc(new_doc, "owned")
+
+@app.post("/api/documents/import", response_model=schemas.DocumentOut, status_code=status.HTTP_201_CREATED)
+async def import_document(
+    user_id: str = Form(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db)
+):
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    filename = file.filename or ""
+    name_part, ext = os.path.splitext(filename)
+    ext = ext.lower()
+
+    if ext not in [".txt", ".md"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported file format. Only .txt and .md files are supported."
+        )
+
+    title = name_part.strip() if name_part.strip() else "Untitled Document"
+
+    try:
+        raw_bytes = await file.read()
+        try:
+            raw_text = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raw_text = raw_bytes.decode("latin-1", errors="replace")
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Failed to read uploaded file: {str(e)}"
+        )
+
+    if ext == ".txt":
+        html_content = convert_txt_to_html(raw_text)
+    elif ext == ".md":
+        html_content = convert_md_to_html(raw_text)
+    else:
+        html_content = ""
+
+    new_doc = models.Document(
+        title=title,
+        owner_id=user_id,
+        content=html_content
+    )
     db.add(new_doc)
     db.commit()
     db.refresh(new_doc)

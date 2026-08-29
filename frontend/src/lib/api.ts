@@ -119,3 +119,24 @@ export async function updateDocument(
   return res.json();
 }
 
+export async function importDocument(
+  userId: string,
+  file: File
+): Promise<DocumentItem> {
+  const formData = new FormData();
+  formData.append("user_id", userId);
+  formData.append("file", file);
+
+  const res = await fetch(`${API_URL}/api/documents/import`, {
+    method: "POST",
+    body: formData,
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || `Failed to import document: ${res.statusText}`);
+  }
+  return res.json();
+}
+
+
