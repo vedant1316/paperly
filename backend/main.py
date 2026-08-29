@@ -118,10 +118,10 @@ def get_document(id: str, user_id: Optional[str] = Query(None), db: Session = De
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    if user_id and not can_access(doc, user_id, is_edit=False):
+    if not user_id or not can_access(doc, user_id, is_edit=False):
         raise HTTPException(status_code=403, detail="Forbidden: You do not have access to this document")
 
-    access_type = "owned" if (user_id and doc.owner_id == user_id) else "shared"
+    access_type = "owned" if (doc.owner_id == user_id) else "shared"
     return serialize_doc(doc, access_type)
 
 @app.patch("/api/documents/{id}", response_model=schemas.DocumentOut)
@@ -130,7 +130,7 @@ def update_document(id: str, doc_in: schemas.DocumentUpdate, db: Session = Depen
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    if doc.owner_id != doc_in.user_id:
+    if not doc_in.user_id or not can_access(doc, doc_in.user_id, is_edit=True):
         raise HTTPException(status_code=403, detail="Forbidden: Only the document owner can modify this document")
 
     if doc_in.title is not None:

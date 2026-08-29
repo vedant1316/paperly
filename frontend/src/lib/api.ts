@@ -90,3 +90,32 @@ export async function fetchDocument(documentId: string, userId?: string): Promis
   }
   return res.json();
 }
+
+export interface UpdateDocumentPayload {
+  title?: string;
+  content?: string;
+}
+
+export async function updateDocument(
+  documentId: string,
+  userId: string,
+  data: UpdateDocumentPayload
+): Promise<DocumentItem> {
+  const res = await fetch(`${API_URL}/api/documents/${documentId}`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      user_id: userId,
+      ...data,
+    }),
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || `Failed to update document: ${res.statusText}`);
+  }
+  return res.json();
+}
+
